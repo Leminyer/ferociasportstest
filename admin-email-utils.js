@@ -126,6 +126,14 @@
     send_unreachable:           'The sending service did not answer. Press Send again — nobody will get it twice.',
     server_error:               'Unexpected server error. Check the Supabase logs.',
 
+    /* 163: los avisos del coach. */
+    coach_email_limit:        'Not enough emails left this month. Nothing was sent.',
+    coach_emails_off:         'Emails are turned off for your account. Nothing was sent — contact FEROCIA.',
+    coach_read_only:          'Your account is read-only, so you can\'t send emails. Nothing was sent.',
+    not_your_event:           'You can only email the players of your own ladders and tournaments. Nothing was sent.',
+    coach_announcements_only: 'Coaches can send announcements only. Nothing was sent.',
+    coach_no_email:           'Your account has no email address to send the test to. Contact FEROCIA.',
+
     /* Las encuestas del Hub (entregable 5). */
     poll_invalid:          'Check the poll: it needs a question, and an availability request needs its session date. Nothing was sent.',
     poll_not_allowed:      'This kind of poll can\'t be sent to this group. Nothing was sent.',
@@ -135,6 +143,8 @@
     poll_missing:          'Could not prepare the poll, so nothing was sent — press Send again.',
     poll_links_incomplete: 'Could not prepare the answer links, so nothing was sent — press Send again.',
     poll_closed:           'This poll is already closed (its deadline passed), so it was not sent again.',
+    /* 160: falta configuración en el servidor; reintentar no sirve. */
+    poll_config_missing:   "Poll links aren't set up on the server yet, so nothing was sent. Retrying won't help — contact support.",
     /* 158: la encuesta se creó antes de cambiar la clave de los enlaces. */
     poll_links_stale:      'This poll was created before the security update, so its answer links no longer work. Nothing was sent — create a new poll.',
 
@@ -183,6 +193,9 @@
         const cuerpo = await fuente.json();
         if (cuerpo && typeof cuerpo === 'object') {
           if (cuerpo.error) out.code = String(cuerpo.error);
+          /* 163: cuántos correos le quedan al coach este mes. */
+          if (Number.isFinite(cuerpo.left)) out.left = cuerpo.left;
+          if (Number.isFinite(cuerpo.needed)) out.needed = cuerpo.needed;
           if (cuerpo.detail)     out.detail = String(cuerpo.detail);
           else if (cuerpo.error) out.detail = String(cuerpo.error);
         }
@@ -259,12 +272,18 @@
     if (!error) return { ok: true, data: data || {}, message: '' };
 
     const info = await leerError(error);
+    /* 163: con el tope del coach, cuántos quedan y cuántos hacían falta. */
+    const tope = info.code === 'coach_email_limit' && Number.isFinite(info.left)
+      ? `You have ${info.left} email${info.left === 1 ? '' : 's'} left this month`
+        + (Number.isFinite(info.needed) ? ` and this send needs ${info.needed}` : '')
+        + '. Nothing was sent.'
+      : null;
     return {
       ok: false,
       code:   info.code,
       status: info.status,
       detail: info.detail,
-      message: MENSAJES[info.code] || `Send failed: ${info.detail}`,
+      message: tope || MENSAJES[info.code] || `Send failed: ${info.detail}`,
     };
   }
 
