@@ -174,7 +174,8 @@
     const idList = ladderIds.join(',');
     try {
       const [matches, lp] = await Promise.all([
-        api(`matches?ladder_id=in.(${idList})&select=id,ladder_id,player_id,score_for,session_date,points_earned,court_group,game_number,players(first_name,last_name)&order=session_date.desc`).catch(() => []),
+        api(`matches?ladder_id=in.(${idList})&select=id,ladder_id,player_id,score_for,session_date,points_earned,court_group,game_number,players(first_name,last_name)&order=session_date.desc`)
+          .then((window.CoachMode ? window.CoachMode.conJugadores.bind(window.CoachMode) : (x) => x)).catch(() => []),   // 160: nombres para el coach
         api(`ladder_players?ladder_id=in.(${idList})&select=ladder_id,player_id`).catch(() => []),
       ]);
       window.dedupeMatches(matches).forEach(m => {
@@ -407,27 +408,59 @@
     const searchEl = document.getElementById('lp-search');
     // Reset gender filter to 'all' on open
     AdminState.lpGenderFilter = 'all';
-    ['all','male','female'].forEach(g => {
+    pintarFiltroGenero('all');
+    /* 165: la búsqueda la atiende app.js (evento "input" → lpApplyFilters),
+       que tiene en cuenta también el filtro por género. */
+    if (searchEl) searchEl.value = '';
+    await refreshLadderPlayersModal();
+  };
+
+  /* ─── 165: FILTRO POR GÉNERO (All / Male / Female) ─────────────────
+     Vivía sólo en admin-ftc-teams.js, que el panel no cargaba: los
+     botones daban error. Ahora el filtro y la búsqueda van juntos:
+     se ven las filas que coinciden con el nombre Y con el género. */
+  const pintarFiltroGenero = (gender) => {
+    ['all', 'male', 'female'].forEach((g) => {
       const btn = document.getElementById(`lp-filter-${g}`);
       if (!btn) return;
-      const active = g === 'all';
+      const active = g === gender;
       btn.style.background  = active ? 'var(--blue)' : 'white';
-      btn.style.borderColor = active ? 'var(--blue)' : '#e0e7f5';
-      btn.style.color       = active ? 'white'   : 'var(--text-muted)';
+      btn.style.borderColor = active ? 'var(--blue)' : 'var(--divider-color)';
+      btn.style.color       = active ? 'white' : 'var(--text-muted)';
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
-    if (searchEl) {
-      searchEl.value = '';
-      if (!searchEl._lpWired) {
-        searchEl._lpWired = true;
-        searchEl.addEventListener('input', () => {
-          const q = searchEl.value.toLowerCase();
-          document.querySelectorAll('.lp-player-row-new').forEach(row => {
-            row.style.display = row.dataset.name.includes(q) ? '' : 'none';
-          });
-        });
-      }
+  };
+
+  /* 165: "Select All" sólo toca las filas que se ven. Con el filtro en
+     "Female", quitar la marca a todos no debe sacar de la escalera a los
+     hombres que están escondidos. Sin filtro se ven todas: igual que antes. */
+  const filasVisibles = () => [...document.querySelectorAll('#lp-enrolled .lp-player-row-new')]
+    .filter((row) => row.style.display !== 'none');
+
+  const CHECK_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+
+  window.lpApplyFilters = () => {
+    const q = (document.getElementById('lp-search')?.value || '').trim().toLowerCase();
+    const g = AdminState.lpGenderFilter || 'all';
+    document.querySelectorAll('#lp-enrolled .lp-player-row-new').forEach((row) => {
+      const nameMatch   = (row.dataset.name || '').includes(q);
+      const genderMatch = g === 'all' || row.dataset.gender === g;
+      row.style.display = (nameMatch && genderMatch) ? '' : 'none';
+    });
+    // La casilla "Select All" refleja sólo a los que se ven
+    const box = document.getElementById('lp-cb-all-box');
+    if (box) {
+      const vis = filasVisibles();
+      const todos = vis.length > 0 && vis.every((r) => r.classList.contains('lp-selected'));
+      box.classList.toggle('lp-cb-checked', todos);
+      box.innerHTML = todos ? CHECK_SVG : '';
     }
-    await refreshLadderPlayersModal();
+  };
+
+  window.lpGenderFilter = (gender) => {
+    AdminState.lpGenderFilter = ['male', 'female'].includes(gender) ? gender : 'all';
+    pintarFiltroGenero(AdminState.lpGenderFilter);
+    window.lpApplyFilters();
   };
 
   // Avatar color from name
@@ -440,7 +473,7 @@
 
   const refreshLadderPlayersModal = async () => {
     const [allP, enrolled] = await Promise.all([
-      api('players?select=*&order=first_name'),
+      (window.CoachMode ? window.CoachMode.jugadores('first_name') : api('players?select=*&order=first_name')),   // 160: el coach, sólo los suyos
       api(`ladder_players?select=ladder_id,player_id,status&ladder_id=eq.${AdminState.modalLadderId}`),
     ]);
     AdminState.allPlayers = allP;
@@ -456,7 +489,8 @@
     // incident/suspension) — one call for the whole list, not one per
     // row, so we can show a warning icon proactively next to the name.
     let flaggedIds = new Set();
-    try {
+    // 160: las notas internas son sólo de la administradora (el coach no las pide).
+    if (!(window.CoachMode && window.CoachMode.esCoach())) try {
       const { data } = await supabase.rpc('get_players_note_alerts', { p_player_ids: listedPlayers.map((p) => p.id) });
       flaggedIds = new Set((data || []).filter((r) => r.has_any_flag).map((r) => r.player_id));
     } catch (e) { console.warn('[note alerts] bulk fetch failed:', e.message); }
@@ -517,6 +551,7 @@
     }).join('');
 
     listEl.innerHTML = headerHtml + rowsHtml;
+    window.lpApplyFilters();   // 165: la búsqueda y el género siguen puestos al redibujar
   };
 
   // Toggle single row on click (but not if clicking seg button)
@@ -549,7 +584,7 @@
       // Warn if this player has negative internal notes (warning/incident/
       // suspension) — uses the same lightweight RPC built for exactly
       // this purpose when we did the Admin tab's Internal Notes work.
-      try {
+      if (!(window.CoachMode && window.CoachMode.esCoach())) try {   // 160: sólo la administradora
         const { data } = await supabase.rpc('get_player_note_alerts', { p_player_id: pid });
         const alert = data?.[0];
         if (alert?.has_any_flag) {
@@ -572,7 +607,7 @@
       // Deselect all
       boxEl.classList.remove('lp-cb-checked');
       boxEl.innerHTML = '';
-      document.querySelectorAll('.lp-player-row-new').forEach(row => {
+      filasVisibles().forEach(row => {
         row.classList.remove('lp-selected');
         const cb = row.querySelector('.lp-cb-box');
         if (cb) { cb.classList.remove('lp-cb-checked'); cb.innerHTML = ''; }
@@ -585,7 +620,7 @@
       // Select all
       boxEl.classList.add('lp-cb-checked');
       boxEl.innerHTML = checkSVG;
-      document.querySelectorAll('.lp-player-row-new').forEach(row => {
+      filasVisibles().forEach(row => {
         const pid = row.dataset.pid;
         if (!row.classList.contains('lp-selected')) {
           row.classList.add('lp-selected');
